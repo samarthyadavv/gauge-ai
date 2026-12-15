@@ -4,6 +4,8 @@ A standalone backend portfolio project for evaluating model behavior, inspecting
 
 **Working scope:** immutable datasets, exact/contains/JSON assertions, forbidden-term checks, asynchronous runs, per-case outputs, measured latency, token usage, optional cost estimates, JSON exports, and baseline/candidate comparisons. The UI always identifies mock results. No synthetic run history or invented metrics is seeded.
 
+**How does the queue behave under contention?** [Run the worker experiments](docs/worker-queue.md) to compare claim latency across thread counts, interrupt a worker after its first durable result and exercise PostgreSQL row locking. The test suite uses a deterministic mock for these checks.
+
 ## Quick start — no Docker or paid AI API needed
 
 Requires Python 3.12+, uv, and Node 22+.
