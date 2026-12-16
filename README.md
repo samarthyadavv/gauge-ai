@@ -1,6 +1,18 @@
-# Gauge — AI evaluation service
+# Gauge
 
-A standalone backend portfolio project for evaluating model behavior, inspecting failures, and comparing releases. FastAPI + SQLAlchemy + a durable database-backed worker, with a minimal React/TypeScript dashboard.
+Compare two model runs on the same dataset and inspect every prompt that went from passing to failing.
+
+[Watch the 25-second walkthrough](https://github.com/samarthyadavv/gauge-ai/blob/main/docs/demo.mp4) · [Architecture](docs/architecture.md) · [CI runs](https://github.com/samarthyadavv/gauge-ai/actions/workflows/ci.yml) · [Changelog](CHANGELOG.md) · [Try the dashboard](https://samarth-gauge-demo.netlify.app/)
+
+[![Gauge with synthetic data from the browser test](docs/workflow.png)](docs/demo.mp4)
+
+The walkthrough uses five screens from a local Chromium test with mock data.
+
+## Local verification · 16 December 2026
+
+17 tests passed on SQLite and again on PostgreSQL 16. Statement coverage on SQLite was 88%. The production frontend build and Chromium workflow passed.
+
+JSON grading with a forbidden-term check took **20.68 µs** per call. This measures one Python function on an Apple M2 running Python 3.13.1. The figure is the median of seven batches of 1,000 calls and excludes network and database time. Reproduce it from `backend` with `uv run python ../scripts/benchmark.py`.
 
 **Working scope:** immutable datasets, exact/contains/JSON assertions, forbidden-term checks, asynchronous runs, per-case outputs, measured latency, token usage, optional cost estimates, JSON exports, and baseline/candidate comparisons. The UI always identifies mock results. No synthetic run history or invented metrics is seeded.
 
