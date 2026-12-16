@@ -1,0 +1,137 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.6cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype,amsmath,booktabs,graphicx,xcolor,tabularx}
+\usepackage[colorlinks,allcolors=blue!60!black]{hyperref}
+\title{\textbf{When Is a Regression Real?}\\[4pt]\large False Alarms in Case-Level LLM Evaluation with Gauge,\\with an Experience Report from 15 Merged Upstream Pull Requests}
+\author{Samarth Yadav\\ \small Independent Software Engineer, Mumbai, India\\ \small ORCID: \href{https://orcid.org/0009-0002-5620-7599}{0009-0002-5620-7599}}
+\date{Preprint, December 2026}
+\newcommand{\pr}[3]{\href{https://github.com/#1/pull/#2}{\##2} & #3\\}
+\begin{document}
+\maketitle
+\begin{abstract}
+\noindent A common way to regression-test an LLM application is to run a fixed dataset against a baseline and a candidate, then flag every case that changed from pass to fail. This is intuitive and easy to inspect, but model outputs vary between identical runs. I study this rule as implemented in Gauge, an open-source evaluation service. I derive its false alarm probability in closed form and check it end to end through Gauge's unmodified API, worker, grader and comparison endpoint, with a controlled stochastic responder in place of the model. With 50 cases of which 10 pass 90\% of the time, comparing a system against \emph{itself} reports a regression with probability 61.1\% (observed: 193 of 300 comparisons, 64.3\%, 95\% CI 58.8--69.5\%). An exact McNemar test nearly eliminates these alarms but detects five severely broken cases only 37.6\% of the time. Requiring a case to flip under a majority vote of five runs reduces false alarms to 8.2\% while detecting a single severely broken case 99.2\% of the time, at five times the inference cost. I close with an experience report on 15 pull requests merged into four upstream open-source projects and what deterministic regression testing there suggests for evaluating stochastic systems. All code and results are public.
+\end{abstract}
+
+\section{Introduction}
+In conventional software, a test that passed yesterday and fails today is strong evidence that something changed. Evaluation tools for LLM applications often inherit this intuition: fix a dataset, run it twice, diff the outcomes. But an LLM is not a deterministic function of its prompt, even under settings intended to make it one \cite{atil}. A case with a 90\% pass probability will go from pass to fail between two runs of the \emph{same} system 9\% of the time, and a dataset contains many cases.
+
+This paper asks three questions. \textbf{RQ1:} How often does an ``any pass-to-fail flip'' rule report a regression when nothing has changed? \textbf{RQ2:} Does the predicted rate hold in a real implementation? \textbf{RQ3:} What do simple alternatives cost in detection power and inference?
+
+\section{Related work}
+Significance testing for comparing classifiers is long established: McNemar's test for paired binary outcomes \cite{mcnemar} has low type I error in this setting \cite{dietterich}, and Dror et al.\ document how often testing is omitted or misused in NLP \cite{dror}. Miller develops standard errors, paired comparisons and power analysis for LLM evaluations \cite{miller}. Atil et al.\ measure output and accuracy variation under nominally deterministic LLM settings \cite{atil}. CheckList brings software-style behavioral testing to NLP models \cite{checklist}. Most of this work concerns aggregate scores. I focus on the \emph{case-level alarm} that a developer sees in a regression dashboard. The statistics used are standard; the contribution is quantifying them for this workflow and verifying the result against a working system.
+
+\section{System under study}
+Gauge\footnote{\url{https://github.com/samarthyadavv/gauge-ai}, studied at commit \texttt{6295e02}.} is a FastAPI service with a database-backed worker. A run snapshots a dataset, calls a model once per case and grades each output with an exact, substring or JSON assertion. The \texttt{/api/compare} endpoint accepts two completed runs with identical dataset fingerprints and counts a regression for every case where the baseline passed and the candidate failed. It deliberately makes no claim of statistical significance.
+
+\section{Analysis}
+Let case $i$ pass independently with probability $p_i$ in each run. When baseline and candidate are the same system, case $i$ is reported as a regression with probability $p_i(1-p_i)$, so
+\begin{equation}
+P(\text{at least one false regression}) = 1-\prod_{i=1}^{n}\bigl(1-p_i(1-p_i)\bigr).
+\end{equation}
+With $m$ flaky cases sharing pass probability $p$ and all others deterministic this is $1-(1-p(1-p))^m$. The probability grows with the number of flaky cases, so \emph{adding coverage makes the alarm less trustworthy}. Figure~\ref{fig:fa} and Table~\ref{tab:grid} show how quickly.
+
+\begin{figure}[ht]\centering
+\includegraphics[width=.78\linewidth]{figures/false_alarm.pdf}
+\caption{Closed-form probability that comparing a system against itself reports at least one regression.}\label{fig:fa}
+\end{figure}
+
+\begin{table}[ht]\centering
+\caption{False alarm probability of the any-flip rule; flaky cases pass with $p=0.9$.}\label{tab:grid}
+\begin{tabular}{rccccc}\toprule
+ & \multicolumn{5}{c}{Share of flaky cases}\\ \cmidrule(l){2-6}
+Cases & 0\% & 5\% & 10\% & 20\% & 40\%\\ \midrule
+20 & 0.0\% & 9.0\% & 17.2\% & 31.4\% & 53.0\%\\
+50 & 0.0\% & 17.2\% & 37.6\% & 61.1\% & 84.8\%\\
+100 & 0.0\% & 37.6\% & 61.1\% & 84.8\% & 97.7\%\\ \bottomrule
+\end{tabular}
+\end{table}
+
+\section{Experiments}
+\subsection{End-to-end A/A test}
+To check that the analysis describes the actual software, I ran Gauge's unmodified application code against SQLite and replaced only the function that calls the model. The replacement answers 40 cases correctly every time and 10 cases correctly with probability 0.9. I executed 300 pairs of runs (600 runs, 30{,}000 graded outputs) through the run API and worker and compared each pair with \texttt{/api/compare}.
+
+Gauge reported at least one regression in \textbf{193 of 300} comparisons (64.3\%; 95\% Wilson interval 58.8--69.5\%). The closed-form prediction, 61.1\%, lies inside the interval.
+
+\subsection{Alternative decision rules}
+I compared four rules by simulation (200{,}000 trials per cell) on the same 50-case dataset. To measure power, $k$ previously reliable cases are broken so that they pass with probability 0.1. The rules are: (i) any flip; (ii) a one-sided exact McNemar test at $\alpha=0.05$; (iii) any case whose majority outcome over 3 runs per side flips from pass to fail; (iv) the same with 5 runs per side.
+
+\begin{table}[ht]\centering
+\caption{Probability of reporting a regression. $k=0$ is the false alarm rate; other columns are detection power.}\label{tab:rules}
+\begin{tabular}{lcrrrrr}\toprule
+Rule & Cost & $k=0$ & $k=1$ & $k=3$ & $k=5$ & $k=10$\\ \midrule
+Any flip (Gauge today) & $1\times$ & 60.9\% & 96.1\% & $>$99.9\% & $>$99.9\% & $>$99.9\%\\
+Exact McNemar, $p\le0.05$ & $1\times$ & 0.1\% & 0.4\% & 8.3\% & 37.6\% & 94.6\%\\
+Majority of 3 runs & $3\times$ & 24.2\% & 97.8\% & $>$99.9\% & $>$99.9\% & $>$99.9\%\\
+Majority of 5 runs & $5\times$ & 8.2\% & 99.2\% & $>$99.9\% & $>$99.9\% & $>$99.9\%\\ \bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[ht]\centering
+\includegraphics[width=.78\linewidth]{figures/rules.pdf}
+\caption{False alarms ($x=0$) and detection power for the four rules.}\label{fig:rules}
+\end{figure}
+
+The two obvious responses fail in opposite directions. The any-flip rule catches nearly everything, including nothing. McNemar's test is quiet, but it needs at least five one-directional flips to reach $p\le0.05$, so it is poorly suited to the case developers often care most about: one important prompt that broke. Repetition addresses the actual problem, which is uncertainty about each case, and keeps case-level sensitivity.
+
+\section{Implications for evaluation tools}
+\begin{enumerate}
+\item \textbf{Run an A/A comparison first.} Two runs of the unchanged system give a direct reading of how noisy a dataset is.
+\item \textbf{Label single-run flips as candidates.} ``Flipped once'' and ``regressed'' are different claims and should look different in the UI.
+\item \textbf{Spend reruns on flipped cases.} A natural two-stage design reruns only the cases that flipped, which should recover much of the benefit of majority voting at lower cost. I propose but do not evaluate this design.
+\item \textbf{Report both levels.} Use a paired test for claims about aggregate quality and repeated runs for claims about a specific case.
+\end{enumerate}
+
+\section{Experience report: 15 merged upstream pull requests}
+Between October and December 2026 I had 15 pull requests merged into four public projects maintained by others (Table~\ref{tab:prs}). They are reported as practitioner experience that motivated this study. They are a self-selected sample from one author and are not used as evidence for the quantitative results.
+
+\begin{table}[ht]\centering\small
+\caption{Merged pull requests to upstream projects, as of 16 December 2026.}\label{tab:prs}
+\begin{tabularx}{\linewidth}{lX}\toprule
+PR & Change\\ \midrule
+\multicolumn{2}{l}{\emph{influxdata/telegraf} (Go, metrics agent)}\\
+\pr{influxdata/telegraf}{20262}{Report a timeout when the HTTP response body read times out}
+\pr{influxdata/telegraf}{20255}{Allow unordered batch inserts in the MongoDB output}
+\pr{influxdata/telegraf}{20211}{Generate the CLI reference from the application's own definitions}
+\pr{influxdata/telegraf}{20203}{Document required quoting for S3 KMS options}
+\midrule\multicolumn{2}{l}{\emph{eugenioenko/ttt} (Go, terminal editor)}\\
+\pr{eugenioenko/ttt}{1877}{Register an Ollama inline-suggestions plugin}
+\pr{eugenioenko/ttt}{1832}{Width-aware rendering of the terminal panel empty state}
+\pr{eugenioenko/ttt}{1831}{Width-aware rendering of the diff loading message}
+\pr{eugenioenko/ttt}{1687}{End-of-line ghost text decorations for plugins}
+\pr{eugenioenko/ttt}{1668}{Filesystem path autocompletion}
+\pr{eugenioenko/ttt}{1622}{Functional tests for per-user plugin disabling}
+\pr{eugenioenko/ttt}{1552}{Prefix plugin commands with plugin names}
+\pr{eugenioenko/ttt}{1095}{Multi-cursor copy, cut and paste}
+\midrule\multicolumn{2}{l}{\emph{cloudflare/workers-sdk} (TypeScript, developer tooling)}\\
+\pr{cloudflare/workers-sdk}{17102}{Fix the exit status of failed Wrangler Basin SQL queries}
+\pr{cloudflare/workers-sdk}{17101}{Honor KV bulk-read options in Miniflare's Local Explorer}
+\midrule\multicolumn{2}{l}{\emph{StaysUp/agentbus} (Go)}\\
+\pr{StaysUp/agentbus}{229}{Redact PEM private keys in error text}
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Many of these changes concern a gap between what a system reports and what happened: a stalled body read that should be a timeout (\#20262), a failed query and its exit status (\#17102), request options that were not honored (\#17101). In deterministic code such a gap can be closed with a test that fails before the fix and passes after it, and one execution of each is usually persuasive. The same before-and-after reasoning is what an LLM regression dashboard invites, and Section 5 shows where it breaks: when the system under test is stochastic, a single before and a single after are two samples. The discipline transfers; the sample size of one does not.
+
+\section{Threats to validity}
+The experiments use a controlled Bernoulli responder, not a hosted LLM. This gives known ground truth and validates the decision rule and its implementation, but it does not estimate how many cases are flaky in any real dataset; measuring that across models is the obvious next study. Cases and runs are assumed independent, whereas provider-side effects can correlate failures. ``Broken'' is modeled as a drop to a 0.1 pass probability, and milder regressions will be harder to detect. Only one tool was examined, and I am its author.
+
+\section{Conclusion}
+A pass-to-fail diff is a good way to find cases worth reading and a poor way to decide that a release regressed. At realistic dataset sizes and modest flakiness it raises an alarm more often than not with no change at all. A small number of repeated runs changes that substantially.
+
+\section*{Data and code availability}
+Code, tests, seeds, raw results and the source of this paper are in the \texttt{paper/} directory of \url{https://github.com/samarthyadavv/gauge-ai}.
+
+\section*{Disclosure}
+An AI assistant (Claude, Anthropic) was used to help implement the experiments and draft the manuscript. The author is responsible for the content.
+
+\begin{thebibliography}{9}\small
+\bibitem{atil} B.~Atil et al. Non-Determinism of ``Deterministic'' LLM Settings. \emph{arXiv:2408.04667}, 2024 (v5, 2025).
+\bibitem{dietterich} T.~G.~Dietterich. Approximate statistical tests for comparing supervised classification learning algorithms. \emph{Neural Computation}, 10(7):1895--1923, 1998.
+\bibitem{dror} R.~Dror, G.~Baumer, S.~Shlomov, R.~Reichart. The hitchhiker's guide to testing statistical significance in natural language processing. In \emph{Proc. ACL}, pp.~1383--1392, 2018.
+\bibitem{mcnemar} Q.~McNemar. Note on the sampling error of the difference between correlated proportions or percentages. \emph{Psychometrika}, 12(2):153--157, 1947.
+\bibitem{miller} E.~Miller. Adding error bars to evals: A statistical approach to language model evaluations. \emph{arXiv:2411.00640}, 2024.
+\bibitem{checklist} M.~T.~Ribeiro, T.~Wu, C.~Guestrin, S.~Singh. Beyond accuracy: Behavioral testing of NLP models with CheckList. In \emph{Proc. ACL}, pp.~4902--4912, 2020.
+\end{thebibliography}
+\end{document}
