@@ -316,3 +316,24 @@ def test_json_numeric_precision_and_nesting():
     assert not grade(
         "[" * 1200 + "0" + "]" * 1200, {"expected": "[]", "match": "json"}
     )["passed"]
+
+
+@pytest.mark.parametrize("failing_run", ["baseline", "candidate"])
+def test_comparison_ignores_provider_errors(client, dataset, failing_run):
+    from app.provider import generate
+
+    def flaky(run, prompt):
+        if prompt.startswith("Add:"):
+            raise TimeoutError
+        return generate(run, prompt)
+
+    ids = {}
+    for name in ["baseline", "candidate"]:
+        ids[name] = start(client, dataset, name).json()["id"]
+        claim()
+        side_effect = flaky if name == failing_run else generate
+        with patch("app.worker.generate", side_effect=side_effect):
+            execute(ids[name])
+    c = client.get("/api/compare", params=ids).json()
+    assert c["regressions"] == c["improvements"] == 0
+    assert [d[failing_run + "_error"] for d in c["cases"]] == [True, False]

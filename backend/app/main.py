@@ -469,15 +469,19 @@ def compare(baseline: str, candidate: str, request: Request, s: DB):
             "candidate": new["passed"],
             "baseline_output": old["output"],
             "candidate_output": new["output"],
+            "baseline_error": bool(old["error"]),
+            "candidate_error": bool(new["error"]),
         }
         for old, new in zip(x["results"], y["results"])
     ]
+    # A failed provider call is missing data, not a failed assertion.
+    graded = [d for d in deltas if not (d["baseline_error"] or d["candidate_error"])]
     return {
         "baseline": x,
         "candidate": y,
         "pass_rate_delta": y["summary"]["pass_rate"] - x["summary"]["pass_rate"],
-        "regressions": sum(d["baseline"] and not d["candidate"] for d in deltas),
-        "improvements": sum(not d["baseline"] and d["candidate"] for d in deltas),
+        "regressions": sum(d["baseline"] and not d["candidate"] for d in graded),
+        "improvements": sum(not d["baseline"] and d["candidate"] for d in graded),
         "cases": deltas,
     }
 

@@ -92,6 +92,8 @@ type Comparison = {
     candidate: boolean;
     baseline_output: string | null;
     candidate_output: string | null;
+    baseline_error: boolean;
+    candidate_error: boolean;
   }[];
 };
 const starter = [
@@ -1067,7 +1069,11 @@ function App() {
                                   (c.baseline ? "completed" : "failed")
                                 }
                               >
-                                {c.baseline ? "Passed" : "Failed"}
+                                {c.baseline_error
+                                  ? "Error"
+                                  : c.baseline
+                                    ? "Passed"
+                                    : "Failed"}
                               </span>
                             </td>
                             <td>
@@ -1077,15 +1083,21 @@ function App() {
                                   (c.candidate ? "completed" : "failed")
                                 }
                               >
-                                {c.candidate ? "Passed" : "Failed"}
+                                {c.candidate_error
+                                  ? "Error"
+                                  : c.candidate
+                                    ? "Passed"
+                                    : "Failed"}
                               </span>
                             </td>
                             <td>
-                              {c.baseline === c.candidate
-                                ? "Unchanged"
-                                : c.candidate
-                                  ? "Improved"
-                                  : "Regression"}
+                              {c.baseline_error || c.candidate_error
+                                ? "Not compared"
+                                : c.baseline === c.candidate
+                                  ? "Unchanged"
+                                  : c.candidate
+                                    ? "Improved"
+                                    : "Regression"}
                             </td>
                           </tr>
                         ))}
