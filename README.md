@@ -83,7 +83,7 @@ Dataset creation accepts:
 - `forbidden`: case-insensitive substring assertions. A match fails the case even when the expected-answer check passes. This is not a comprehensive safety evaluator.
 - Pass rate: passed cases divided by **all dataset cases**; partial runs are labeled as partial and errors do not disappear from the denominator.
 - P50/P95: linearly interpolated latency percentiles over successful requests. They measure full non-streaming completion time, not time-to-first-token. A failed assertion can still be a successful provider request.
-- Compare: only completed runs with identical dataset fingerprints; reports percentage-point change and case-level regressions/improvements. No statistical significance is claimed.
+- Compare: only completed runs with identical dataset fingerprints; reports percentage-point change and case-level regressions/improvements. Cases where either provider call failed are not counted as either. No statistical significance is claimed.
 
 Datasets are immutable through the API. Runs also retain their own copy plus SHA-256 fingerprint, model, instruction, token limit, and pricing. Provider model aliases can change upstream, so a snapshot improves reproducibility but cannot guarantee bit-identical output.
 
