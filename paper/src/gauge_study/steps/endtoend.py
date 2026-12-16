@@ -15,7 +15,7 @@ from gauge_study.steps.analytic import false_alarm
 N_CASES, N_FLAKY, PAIRS = 50, 10, 300
 
 
-def run(pairs: int = PAIRS) -> dict:
+def run(pairs: int = PAIRS, n_flaky: int = N_FLAKY) -> dict:
     db = Path(tempfile.mkdtemp()) / "gauge_study.db"
     key = "study-only-operator-key-with-more-than-32-characters"
     os.environ["ADMIN_KEY"] = key
@@ -32,7 +32,7 @@ def run(pairs: int = PAIRS) -> dict:
 
     def stochastic(run_, prompt):
         i = int(prompt.split()[-1])
-        ok = i >= N_FLAKY or rng.random() < 0.9
+        ok = i >= n_flaky or rng.random() < 0.9
         return {"output": "yes" if ok else "no", "input_tokens": 0, "output_tokens": 0,
                 "latency_ms": 0.0, "cost_usd": 0.0}
 
@@ -61,4 +61,4 @@ def run(pairs: int = PAIRS) -> dict:
 
     ci = binomtest(alarms, pairs).proportion_ci(method="wilson")
     return {"pairs": pairs, "alarms": alarms, "rate": alarms / pairs,
-            "wilson95": [ci.low, ci.high], "predicted": false_alarm(N_FLAKY)}
+            "wilson95": [ci.low, ci.high], "predicted": false_alarm(n_flaky)}

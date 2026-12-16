@@ -1,43 +1,164 @@
 \documentclass[11pt]{article}
-\usepackage[a4paper,margin=2.6cm]{geometry}
+\usepackage[a4paper,margin=2.5cm]{geometry}
 \usepackage[T1]{fontenc}
-\usepackage{lmodern,microtype,amsmath,booktabs,graphicx,xcolor,tabularx}
+\usepackage{lmodern,microtype,amsmath,amsthm,booktabs,graphicx,xcolor,tabularx,caption}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc}
 \usepackage[colorlinks,allcolors=blue!60!black]{hyperref}
-\title{\textbf{When Is a Regression Real?}\\[4pt]\large False Alarms in Case-Level LLM Evaluation with Gauge,\\with an Experience Report from 15 Merged Upstream Pull Requests}
+\captionsetup{font=small,labelfont=bf}
+\newtheorem{proposition}{Proposition}
+\newtheorem{corollary}{Corollary}
+\definecolor{ink}{HTML}{1F2937}
+\definecolor{accent}{HTML}{1D4ED8}
+\definecolor{soft}{HTML}{EFF4FF}
+\definecolor{bad}{HTML}{B45309}
+\definecolor{badsoft}{HTML}{FEF3E2}
+\tikzset{
+  box/.style={draw=accent, fill=soft, rounded corners=3pt, align=center, minimum height=9mm, inner sep=5pt, font=\small, text=ink},
+  warn/.style={box, draw=bad, fill=badsoft},
+  plain/.style={box, draw=ink!50, fill=white},
+  decide/.style={diamond, aspect=2.3, draw=accent, fill=white, align=center, inner sep=1.5pt, font=\small, text=ink},
+  flow/.style={-{Stealth[length=2.2mm]}, draw=ink!75, line width=.6pt},
+  lab/.style={font=\scriptsize, text=ink!80}
+}
+\title{\textbf{When Is a Regression Real?}\\[4pt]\large False Alarms in Case-Level LLM Regression Testing,\\and a Two-Stage Rule That Removes Most of Them}
 \author{Samarth Yadav\\ \small Independent Software Engineer, Mumbai, India\\ \small ORCID: \href{https://orcid.org/0009-0002-5620-7599}{0009-0002-5620-7599}}
 \date{Preprint, December 2026}
 \newcommand{\pr}[3]{\href{https://github.com/#1/pull/#2}{\##2} & #3\\}
 \begin{document}
 \maketitle
 \begin{abstract}
-\noindent A common way to regression-test an LLM application is to run a fixed dataset against a baseline and a candidate, then flag every case that changed from pass to fail. This is intuitive and easy to inspect, but model outputs vary between identical runs. I study this rule as implemented in Gauge, an open-source evaluation service. I derive its false alarm probability in closed form and check it end to end through Gauge's unmodified API, worker, grader and comparison endpoint, with a controlled stochastic responder in place of the model. With 50 cases of which 10 pass 90\% of the time, comparing a system against \emph{itself} reports a regression with probability 61.1\% (observed: 193 of 300 comparisons, 64.3\%, 95\% CI 58.8--69.5\%). An exact McNemar test nearly eliminates these alarms but detects five severely broken cases only 37.6\% of the time. Requiring a case to flip under a majority vote of five runs reduces false alarms to 8.2\% while detecting a single severely broken case 99.2\% of the time, at five times the inference cost. I close with an experience report on 15 pull requests merged into four upstream open-source projects and what deterministic regression testing there suggests for evaluating stochastic systems. All code and results are public.
+\noindent Teams that ship LLM applications commonly guard releases with a diff: run a fixed dataset on the old system and the new one, and flag every test case that went from pass to fail. The rule is transparent and actionable, but it treats one sample from a stochastic system as a fact about that system. I characterize the resulting error exactly and validate the characterization against Gauge, an open-source evaluation service, by running its unmodified API, worker, grader and comparison endpoint with a controlled stochastic responder in place of the model. On a 50-case suite in which 10 cases pass 90\% of the time, comparing a system \emph{with itself} reports a regression with probability 61.1\%, and false alarm rates measured through the real service track the closed form across five noise levels. I then evaluate a two-stage rule that treats a flip as a hypothesis and confirms it on fresh samples of that case only. With five confirmation runs per side it cuts the false alarm probability from 61.1\% to 0.76\%, retains 89.2\% recall on a severely broken case (against 90.0\% for the single-run diff), and adds 9\% expected model calls in this setting; majority voting over five full runs needs $5\times$ the calls and still raises false alarms 8.2\% of the time. I analyze sensitivity to regression severity and to correlated run-level failures, derive design guidance for evaluation tools, and close with a practitioner report from 15 pull requests merged into four upstream open-source projects.
 \end{abstract}
 
 \section{Introduction}
-In conventional software, a test that passed yesterday and fails today is strong evidence that something changed. Evaluation tools for LLM applications often inherit this intuition: fix a dataset, run it twice, diff the outcomes. But an LLM is not a deterministic function of its prompt, even under settings intended to make it one \cite{atil}. A case with a 90\% pass probability will go from pass to fail between two runs of the \emph{same} system 9\% of the time, and a dataset contains many cases.
+Regression testing rests on an assumption so ordinary that it is rarely stated: if nothing changed, the result will not change. Given that assumption, a test that passed yesterday and fails today is evidence of a defect, and a single execution on each side is enough.
 
-This paper asks three questions. \textbf{RQ1:} How often does an ``any pass-to-fail flip'' rule report a regression when nothing has changed? \textbf{RQ2:} Does the predicted rate hold in a real implementation? \textbf{RQ3:} What do simple alternatives cost in detection power and inference?
+LLM applications break the assumption. Outputs vary across identical requests, including under settings intended to be deterministic \cite{atil}, and benchmark scores vary with sampling and evaluation choices \cite{song,madaan,biderman}. Yet the workflow has largely been inherited intact. A developer edits a prompt or upgrades a model, reruns the suite, and reads a list of cases that ``regressed''.
 
-\section{Related work}
-Significance testing for comparing classifiers is long established: McNemar's test for paired binary outcomes \cite{mcnemar} has low type I error in this setting \cite{dietterich}, and Dror et al.\ document how often testing is omitted or misused in NLP \cite{dror}. Miller develops standard errors, paired comparisons and power analysis for LLM evaluations \cite{miller}. Atil et al.\ measure output and accuracy variation under nominally deterministic LLM settings \cite{atil}. CheckList brings software-style behavioral testing to NLP models \cite{checklist}. Most of this work concerns aggregate scores. I focus on the \emph{case-level alarm} that a developer sees in a regression dashboard. The statistics used are standard; the contribution is quantifying them for this workflow and verifying the result against a working system.
+Figure~\ref{fig:idea} shows the problem in its smallest form. Nothing has been changed between the two runs. One case happened to sample its 10\% failure the second time, and the diff reports a regression that does not exist. Each flaky case is another opportunity for this to happen, so the probability compounds with suite size.
+
+\begin{figure}[t]\centering
+\begin{tikzpicture}[node distance=7mm and 13mm]
+  \node[plain, minimum width=43mm] (sys) {Same prompt, same model,\\same code\\[1pt]{\scriptsize case 17 passes with probability 0.9}};
+  \node[box, above right=2mm and 17mm of sys, minimum width=31mm] (a) {Run A (baseline)\\case 17: \textbf{pass}};
+  \node[warn, below right=2mm and 17mm of sys, minimum width=31mm] (b) {Run B (candidate)\\case 17: \textbf{fail}};
+  \node[warn, right=59mm of sys, minimum width=30mm] (d) {Diff says\\\textbf{``1 regression''}\\[1pt]{\scriptsize nothing changed}};
+  \draw[flow] (sys.east) -- node[lab, above, sloped] {sample 1} (a.west);
+  \draw[flow] (sys.east) -- node[lab, below, sloped] {sample 2} (b.west);
+  \draw[flow] (a.east) -- (d.west);
+  \draw[flow] (b.east) -- (d.west);
+\end{tikzpicture}
+\caption{How a false regression arises. Both runs sample the same unchanged system; this outcome has probability $0.9\times0.1=9\%$ for a single case.}\label{fig:idea}
+\end{figure}
+
+The paper is organized around four questions:
+\begin{description}
+\item[RQ1] How often does the single-run diff report a regression when nothing has changed?
+\item[RQ2] Does the predicted rate hold in a working implementation, end to end?
+\item[RQ3] Which simple decision rules give the best trade-off between false alarms, recall of a broken case, and inference cost?
+\item[RQ4] How fragile are the answers to mild regressions and to failures that are correlated within a run?
+\end{description}
+
+\paragraph{Contributions.} (1)~An exact account of case-level false alarm and recall probabilities for single-run, majority-vote and two-stage rules (Section~\ref{sec:theory}). (2)~An end-to-end validation through an unmodified evaluation service at five noise levels (Section~\ref{sec:e2e}). (3)~An evaluation of two-stage confirmation, which dominates full majority voting on false alarms at roughly one fifth of its cost in the studied setting, with the recall it gives up stated explicitly (Section~\ref{sec:rules}). (4)~A sensitivity analysis including correlated run failures (Section~\ref{sec:robust}). (5)~A reproducible artifact: code, tests, seeds and raw results.
+
+\section{Background and related work}
+\paragraph{Flaky tests.} Software engineering has long studied tests that pass and fail on the same code; Luo et al.\ give an influential empirical taxonomy of their causes \cite{luo}. In that literature flakiness is usually a defect in the test or its environment. In LLM evaluation it is often a property of the system under test, so it cannot simply be fixed away.
+
+\paragraph{Variance in LLM evaluation.} Atil et al.\ measure output and accuracy variation under nominally deterministic settings \cite{atil}. Song et al.\ argue that greedy-only evaluation hides non-determinism \cite{song}, Madaan et al.\ quantify variance in standard benchmarks \cite{madaan}, and Sclar et al.\ show large sensitivity to prompt formatting \cite{sclar}. Biderman et al.\ catalogue the broader reproducibility problems of language model evaluation \cite{biderman}, and CheckList brings software-style behavioral testing to NLP models \cite{checklist}. Repeated sampling is also built into capability metrics: pass@$k$ asks whether any of $k$ samples succeeds \cite{chen}, while $\tau$-bench's pass\textasciicircum$k$ asks whether all $k$ do \cite{yao}.
+
+\paragraph{Statistical comparison of systems.} McNemar's test for paired binary outcomes \cite{mcnemar} is a standard choice for comparing classifiers on a shared test set \cite{dietterich}. Dror et al.\ survey significance testing in NLP \cite{dror}, Card et al.\ show that many NLP experiments are underpowered \cite{card}, and Miller develops standard errors, paired analyses and power calculations for LLM evals \cite{miller}. These methods mostly answer an aggregate question: \emph{is system B worse than system A on this distribution?} A regression dashboard is asked a different one: \emph{did this case break?}
+
+\paragraph{Online experimentation and sequential analysis.} Running an A/A test to calibrate an experimentation system is standard practice in online controlled experiments \cite{kohavi}, and spending additional samples only where the evidence is ambiguous is the central idea of sequential testing \cite{wald}. Multiplicity across many simultaneous hypotheses is classically handled by error-rate control such as the false discovery rate \cite{bh}. The two-stage rule studied here is a deliberately simple application of these ideas to case-level LLM regression testing. I do not claim the statistics are new; the contribution is quantifying them for this workflow and checking them against running software.
 
 \section{System under study}
-Gauge\footnote{\url{https://github.com/samarthyadavv/gauge-ai}, studied at commit \texttt{6295e02}.} is a FastAPI service with a database-backed worker. A run snapshots a dataset, calls a model once per case and grades each output with an exact, substring or JSON assertion. The \texttt{/api/compare} endpoint accepts two completed runs with identical dataset fingerprints and counts a regression for every case where the baseline passed and the candidate failed. It deliberately makes no claim of statistical significance.
+Gauge\footnote{\url{https://github.com/samarthyadavv/gauge-ai}, studied at commit \texttt{6295e02}.} is a FastAPI service with a database-backed worker (Figure~\ref{fig:arch}). A dataset is a list of prompts with assertions (exact match, substring or JSON equality). Creating a run snapshots the dataset; the worker claims the run, calls the model once per case, grades each output and stores one result row per case. The \texttt{/api/compare} endpoint accepts two completed runs with identical dataset fingerprints and counts a regression for each case with \texttt{baseline.passed} and not \texttt{candidate.passed}. Gauge deliberately makes no claim of statistical significance, which makes it a clean implementation of the rule under study.
 
-\section{Analysis}
-Let case $i$ pass independently with probability $p_i$ in each run. When baseline and candidate are the same system, case $i$ is reported as a regression with probability $p_i(1-p_i)$, so
-\begin{equation}
-P(\text{at least one false regression}) = 1-\prod_{i=1}^{n}\bigl(1-p_i(1-p_i)\bigr).
-\end{equation}
-With $m$ flaky cases sharing pass probability $p$ and all others deterministic this is $1-(1-p(1-p))^m$. The probability grows with the number of flaky cases, so \emph{adding coverage makes the alarm less trustworthy}. Figure~\ref{fig:fa} and Table~\ref{tab:grid} show how quickly.
+\begin{figure}[t]\centering
+\begin{tikzpicture}[node distance=8mm and 9mm]
+  \node[plain] (ds) {Dataset\\{\scriptsize 50 cases}};
+  \node[box, right=of ds] (api) {Run API\\{\scriptsize snapshot + queue}};
+  \node[box, right=of api] (wk) {Worker\\{\scriptsize claim + execute}};
+  \node[warn, above=of wk] (model) {Model call\\{\scriptsize \emph{replaced by seeded}}\\{\scriptsize \emph{Bernoulli responder}}};
+  \node[box, right=of wk] (gr) {Grader\\{\scriptsize pass / fail}};
+  \node[box, below=of gr] (db) {Result rows\\{\scriptsize SQL database}};
+  \node[box, left=of db] (cmp) {\texttt{/api/compare}\\{\scriptsize run A vs.\ run B}};
+  \node[plain, left=of cmp] (out) {Reported\\regressions};
+  \draw[flow] (ds) -- (api);
+  \draw[flow] (api) -- (wk);
+  \draw[flow] ([xshift=-2mm]wk.north) -- node[lab, left] {prompt} ([xshift=-2mm]model.south);
+  \draw[flow] ([xshift=2mm]model.south) -- node[lab, right] {output} ([xshift=2mm]wk.north);
+  \draw[flow] (wk) -- (gr);
+  \draw[flow] (gr) -- (db);
+  \draw[flow] (db) -- (cmp);
+  \draw[flow] (cmp) -- (out);
+\end{tikzpicture}
+\caption{Gauge's evaluation path and the experimental intervention. Every blue component runs unmodified in the end-to-end experiments; only the model call is substituted, which gives exact ground truth for each case's pass probability.}\label{fig:arch}
+\end{figure}
+
+\section{Theory}\label{sec:theory}
+Let case $i$ pass with probability $b_i$ under the baseline and $c_i$ under the candidate, with outcomes independent across runs and cases (relaxed in Section~\ref{sec:robust}). A rule $R$ reports case $i$ with probability $q_R(b_i,c_i)$, and a suite raises an alarm if any case is reported.
+
+\begin{proposition}[Single-run diff]\label{prop:single}
+The single-run diff reports case $i$ with probability $q_1(b_i,c_i)=b_i(1-c_i)$. Under the null $c_i=b_i$ for all $i$,
+\[ P(\text{alarm}) = 1-\prod_{i=1}^{n}\bigl(1-b_i(1-b_i)\bigr). \]
+\end{proposition}
+\begin{proof} The case is reported iff it passes in A and fails in B, two independent events. Cases are independent, so the probability of no report is the product of the per-case complements.\end{proof}
+
+\begin{corollary}[Coverage erodes trust]\label{cor:coverage}
+With $m$ cases at pass probability $p\in(0,1)$ and the rest deterministic, $P(\text{alarm})=1-(1-p(1-p))^m$, which is strictly increasing in $m$ and tends to 1. The number of flaky cases at which an alarm becomes more likely than not is $m^\star=\lceil \ln 2 / (-\ln(1-p(1-p)))\rceil$; for $p=0.9$, $m^\star=8$.
+\end{corollary}
+
+This is the central tension. In deterministic testing, adding a test never makes the suite less informative. Under the single-run diff, adding a slightly flaky case always makes a red result weaker evidence.
+
+\begin{proposition}[Majority vote]\label{prop:maj}
+Run each side $k$ times ($k$ odd) and report a case if its baseline majority is pass and its candidate majority is fail. Writing $X\sim\mathrm{Bin}(k,b)$ and $Y\sim\mathrm{Bin}(k,c)$,
+\[ q_{\mathrm{maj},k}(b,c)=P(X>k/2)\,P(Y<k/2). \]
+\end{proposition}
+
+\begin{proposition}[Two-stage confirmation]\label{prop:two}
+Run the single-run diff. For each flipped case only, draw $k$ \emph{fresh} samples per side and report the case if the majority vote over the fresh samples flips. Then
+\[ q_{2,k}(b,c)=b(1-c)\,q_{\mathrm{maj},k}(b,c), \]
+and for a suite of $n$ cases the expected number of model calls is $2n+2k\sum_i b_i(1-c_i)$.
+\end{proposition}
+\begin{proof} Confirmation samples are independent of the screening samples, so the probability of passing both stages factorizes. A case incurs $2k$ extra calls exactly when it flips at screening, and linearity of expectation gives the cost.\end{proof}
+
+Three consequences follow. First, $q_{2,k}\le q_1$ and $q_{2,k}\le q_{\mathrm{maj},k}$ pointwise, so two-stage confirmation never has a higher false alarm probability than either component. Second, the same inequality applies to recall: its recall is capped by the screening stage, $q_{2,k}(1,c)\le 1-c$. Third, its extra cost scales with the number of flips rather than the size of the suite, so it is cheapest precisely when most cases are stable. Discarding the screening samples before confirmation is essential: reusing them would condition the vote on the event that triggered it and bias it toward confirming.
+
+Figure~\ref{fig:protocol} gives the procedure as a tool would implement it.
+
+\begin{figure}[t]\centering
+\begin{tikzpicture}[node distance=7mm and 16mm]
+  \node[box] (run) {Run suite once per side\\{\scriptsize $2n$ model calls}};
+  \node[decide, below=of run] (flip) {Case went\\pass $\to$ fail?};
+  \node[plain, right=of flip] (ok) {No report\\{\scriptsize no extra cost}};
+  \node[box, below=of flip] (re) {Discard both samples.\\Draw $k$ fresh samples per side\\{\scriptsize $2k$ model calls, this case only}};
+  \node[decide, below=of re] (maj) {Majority still\\pass $\to$ fail?};
+  \node[plain, right=of maj] (noise) {Label \textbf{flaky}\\{\scriptsize show, do not block}};
+  \node[warn, below=of maj] (reg) {Label \textbf{regression}\\{\scriptsize block the release}};
+  \draw[flow] (run) -- (flip);
+  \draw[flow] (flip) -- node[lab, above] {no} (ok);
+  \draw[flow] (flip) -- node[lab, right] {yes} (re);
+  \draw[flow] (re) -- (maj);
+  \draw[flow] (maj) -- node[lab, above] {no} (noise);
+  \draw[flow] (maj) -- node[lab, right] {yes} (reg);
+\end{tikzpicture}
+\caption{Two-stage confirmation. A flip is treated as a hypothesis, and only hypotheses are paid for.}\label{fig:protocol}
+\end{figure}
+
+\section{Experiments}
+Unless stated otherwise the suite has $n=50$ cases: 40 always pass and 10 pass with probability 0.9. A \emph{severely broken} case is one that passed reliably ($b=1$) and now passes with probability $c=0.1$. Rule properties are computed exactly from Propositions~\ref{prop:single}--\ref{prop:two}; unit tests check the formulas against simulation.
+
+\subsection{RQ1: how often the diff raises a false alarm}
+Figure~\ref{fig:fa} and Table~\ref{tab:grid} evaluate Corollary~\ref{cor:coverage}. At 50 cases with a fifth of them flaky, a red result is more likely than not on an unchanged system. At 100 cases with 40\% flaky it is close to certain.
 
 \begin{figure}[ht]\centering
-\includegraphics[width=.78\linewidth]{figures/false_alarm.pdf}
-\caption{Closed-form probability that comparing a system against itself reports at least one regression.}\label{fig:fa}
+\includegraphics[width=.74\linewidth]{figures/false_alarm.pdf}
+\caption{Probability that comparing a system with itself reports at least one regression, by number of flaky cases and their pass probability (closed form).}\label{fig:fa}
 \end{figure}
 
 \begin{table}[ht]\centering
-\caption{False alarm probability of the any-flip rule; flaky cases pass with $p=0.9$.}\label{tab:grid}
+\caption{False alarm probability of the single-run diff; flaky cases pass with $p=0.9$.}\label{tab:grid}
 \begin{tabular}{rccccc}\toprule
  & \multicolumn{5}{c}{Share of flaky cases}\\ \cmidrule(l){2-6}
 Cases & 0\% & 5\% & 10\% & 20\% & 40\%\\ \midrule
@@ -47,43 +168,68 @@ Cases & 0\% & 5\% & 10\% & 20\% & 40\%\\ \midrule
 \end{tabular}
 \end{table}
 
-\section{Experiments}
-\subsection{End-to-end A/A test}
-To check that the analysis describes the actual software, I ran Gauge's unmodified application code against SQLite and replaced only the function that calls the model. The replacement answers 40 cases correctly every time and 10 cases correctly with probability 0.9. I executed 300 pairs of runs (600 runs, 30{,}000 graded outputs) through the run API and worker and compared each pair with \texttt{/api/compare}.
+\subsection{RQ2: does it happen in the real system?}\label{sec:e2e}
+I ran Gauge's unmodified application code against SQLite and replaced only the function that calls the model. For each of five suites, with $m\in\{2,5,10,20,30\}$ flaky cases out of 50, I executed 300 pairs of runs through the run API and worker and compared every pair with \texttt{/api/compare}: 3{,}000 runs and 150{,}000 graded outputs, all of an unchanged system.
 
-Gauge reported at least one regression in \textbf{193 of 300} comparisons (64.3\%; 95\% Wilson interval 58.8--69.5\%). The closed-form prediction, 61.1\%, lies inside the interval.
+Table~\ref{tab:e2e} and Figure~\ref{fig:cal} show the result. The false alarms are not an artifact of the algebra: they appear in the running service, and the measured rates track the prediction from 17\% to 94\%. Four of the five 95\% intervals contain the predicted value. At $m=30$ the prediction (94.1\%) lies 0.4 points above the interval; with five simultaneous 95\% intervals, at least one miss is expected about 23\% of the time.
 
-\subsection{Alternative decision rules}
-I compared four rules by simulation (200{,}000 trials per cell) on the same 50-case dataset. To measure power, $k$ previously reliable cases are broken so that they pass with probability 0.1. The rules are: (i) any flip; (ii) a one-sided exact McNemar test at $\alpha=0.05$; (iii) any case whose majority outcome over 3 runs per side flips from pass to fail; (iv) the same with 5 runs per side.
+\input{tab_calibration.tex}
+
+\begin{figure}[ht]\centering
+\includegraphics[width=.74\linewidth]{figures/calibration.pdf}
+\caption{Closed-form prediction (line) against false alarm rates measured through Gauge's real API, worker, grader and comparison endpoint (points, 300 A/A comparisons each, 95\% Wilson intervals \cite{wilson}).}\label{fig:cal}
+\end{figure}
+
+\subsection{RQ3: false alarms, recall and cost}\label{sec:rules}
+Table~\ref{tab:rules} compares five rules on three axes. \emph{False alarm} is the probability that the unchanged 50-case suite produces any report. \emph{Recall} is the probability that a severely broken case is itself reported; measuring it per case keeps false alarms on other cases from being counted as detections. \emph{Calls} is the expected number of model calls for an unchanged suite.
 
 \begin{table}[ht]\centering
-\caption{Probability of reporting a regression. $k=0$ is the false alarm rate; other columns are detection power.}\label{tab:rules}
-\begin{tabular}{lcrrrrr}\toprule
-Rule & Cost & $k=0$ & $k=1$ & $k=3$ & $k=5$ & $k=10$\\ \midrule
-Any flip (Gauge today) & $1\times$ & 60.9\% & 96.1\% & $>$99.9\% & $>$99.9\% & $>$99.9\%\\
-Exact McNemar, $p\le0.05$ & $1\times$ & 0.1\% & 0.4\% & 8.3\% & 37.6\% & 94.6\%\\
-Majority of 3 runs & $3\times$ & 24.2\% & 97.8\% & $>$99.9\% & $>$99.9\% & $>$99.9\%\\
-Majority of 5 runs & $5\times$ & 8.2\% & 99.2\% & $>$99.9\% & $>$99.9\% & $>$99.9\%\\ \bottomrule
+\caption{Decision rules compared exactly. Lower false alarm, higher recall and fewer calls are better.}\label{tab:rules}
+\begin{tabular}{lrrrr}\toprule
+Rule & False alarm & Recall & Calls & Relative cost\\ \midrule
+Single-run diff (Gauge today) & 61.06\% & 90.0\% & 100 & $1.00\times$\\
+Majority of 3 runs & 24.11\% & 97.2\% & 300 & $3.00\times$\\
+Majority of 5 runs & 8.17\% & 99.1\% & 500 & $5.00\times$\\
+Flip, then confirm with 3 & 2.42\% & 87.5\% & 105.4 & $1.05\times$\\
+Flip, then confirm with 5 & \textbf{0.76\%} & 89.2\% & 109 & $1.09\times$\\ \bottomrule
 \end{tabular}
 \end{table}
 
+Two-stage confirmation with $k=5$ reduces false alarms by a factor of about 80 relative to the single-run diff while giving up 0.8 percentage points of recall and adding nine expected calls. Against majority-of-5 it has roughly a tenth of the false alarms at less than a quarter of the calls, but lower recall (89.2\% against 99.1\%). The choice between them is therefore a choice about which error is expensive. Figure~\ref{fig:tradeoff} shows the frontier.
+
 \begin{figure}[ht]\centering
-\includegraphics[width=.78\linewidth]{figures/rules.pdf}
-\caption{False alarms ($x=0$) and detection power for the four rules.}\label{fig:rules}
+\includegraphics[width=.74\linewidth]{figures/tradeoff.pdf}
+\caption{False alarm probability against expected model calls for an unchanged 50-case suite (log scale). Labels give recall on a severely broken case.}\label{fig:tradeoff}
 \end{figure}
 
-The two obvious responses fail in opposite directions. The any-flip rule catches nearly everything, including nothing. McNemar's test is quiet, but it needs at least five one-directional flips to reach $p\le0.05$, so it is poorly suited to the case developers often care most about: one important prompt that broke. Repetition addresses the actual problem, which is uncertainty about each case, and keeps case-level sensitivity.
+\paragraph{Why not just a significance test?} A paired test on the whole suite is the textbook response, and it is the right tool for an aggregate claim. It is the wrong tool for a single broken case. A one-sided exact McNemar test at $\alpha=0.05$ needs at least five discordant pairs all in the same direction before it can reject. In simulation on this suite (200{,}000 trials per setting) it almost never fires on the unchanged system (0.08\%), but it flags the suite only 37.6\% of the time when five cases are severely broken and 94.6\% when ten are. One broken refund-policy prompt would ship.
 
-\section{Implications for evaluation tools}
+\subsection{RQ4: mild regressions and correlated failures}\label{sec:robust}
+\paragraph{Severity.} Figure~\ref{fig:severity} varies the candidate pass probability $c$ of a previously reliable case. No rule is good at everything. Majority rules have a sharp threshold around $c=0.5$: they are excellent at cases that now usually fail and poor at cases that now fail a third of the time. Two-stage rules inherit that threshold. A team that cares about a drop from 100\% to 70\% needs to estimate a pass \emph{rate} for that case, with many more samples.
+
+\begin{figure}[ht]\centering
+\includegraphics[width=.8\linewidth]{figures/severity.pdf}
+\caption{Probability that a previously reliable case is reported, as a function of its new pass probability.}\label{fig:severity}
+\end{figure}
+
+\paragraph{Correlated failures.} Independence is the strongest assumption made so far. A provider incident can degrade many cases in the same run. To test this, let each run independently be \emph{degraded} with probability $\varepsilon$, in which case all ten flaky cases drop from 0.9 to 0.6 together. The false alarm probability is still exactly computable by enumerating run states. Figure~\ref{fig:corr} shows that every rule worsens as $\varepsilon$ grows and that the ordering of the rules is preserved over the range studied. At $\varepsilon=0.10$ the single-run diff is at 63.4\%, majority-of-5 at 15.3\% and two-stage-5 at 1.9\%.
+
+\begin{figure}[ht]\centering
+\includegraphics[width=.8\linewidth]{figures/correlated.pdf}
+\caption{False alarm probability on an unchanged suite when whole runs are occasionally degraded (exact, log scale).}\label{fig:corr}
+\end{figure}
+
+\section{Design guidance for evaluation tools}
 \begin{enumerate}
-\item \textbf{Run an A/A comparison first.} Two runs of the unchanged system give a direct reading of how noisy a dataset is.
-\item \textbf{Label single-run flips as candidates.} ``Flipped once'' and ``regressed'' are different claims and should look different in the UI.
-\item \textbf{Spend reruns on flipped cases.} A natural two-stage design reruns only the cases that flipped, which should recover much of the benefit of majority voting at lower cost. I propose but do not evaluate this design.
-\item \textbf{Report both levels.} Use a paired test for claims about aggregate quality and repeated runs for claims about a specific case.
+\item \textbf{Calibrate with an A/A run.} Before trusting a suite, compare the unchanged system with itself. It is the cheapest available measurement of how much a red result is worth.
+\item \textbf{Separate ``flipped'' from ``regressed''.} They are different claims and should be different states in the data model and the UI.
+\item \textbf{Confirm on fresh samples, per case.} Rerun only what flipped, and do not reuse the samples that triggered the rerun.
+\item \textbf{Keep infrastructure errors out of the regression count.} In the studied version of Gauge, a case whose provider call raises is stored with \texttt{passed = false}, so a timeout in the candidate run is counted by \texttt{/api/compare} exactly like a wrong answer (verified by injecting a \texttt{TimeoutError} into a one-case suite: the run completes and the comparison reports one regression). An error is missing data and deserves its own state.
+\item \textbf{Match the statistic to the claim.} Use a paired test for ``the model got worse'', case-level confirmation for ``this prompt broke'', and pass-rate estimation for ``this prompt got less reliable''.
 \end{enumerate}
 
-\section{Experience report: 15 merged upstream pull requests}
-Between October and December 2026 I had 15 pull requests merged into four public projects maintained by others (Table~\ref{tab:prs}). They are reported as practitioner experience that motivated this study. They are a self-selected sample from one author and are not used as evidence for the quantitative results.
+\section{Practitioner report: 15 merged upstream pull requests}
+Between October and December 2026 I had 15 pull requests merged into four public projects maintained by others (Table~\ref{tab:prs}). They are included as the engineering experience that motivated this study. They are a self-selected sample from one author and are not evidence for any quantitative result above.
 
 \begin{table}[ht]\centering\small
 \caption{Merged pull requests to upstream projects, as of 16 December 2026.}\label{tab:prs}
@@ -112,26 +258,42 @@ PR & Change\\ \midrule
 \end{tabularx}
 \end{table}
 
-Many of these changes concern a gap between what a system reports and what happened: a stalled body read that should be a timeout (\#20262), a failed query and its exit status (\#17102), request options that were not honored (\#17101). In deterministic code such a gap can be closed with a test that fails before the fix and passes after it, and one execution of each is usually persuasive. The same before-and-after reasoning is what an LLM regression dashboard invites, and Section 5 shows where it breaks: when the system under test is stochastic, a single before and a single after are two samples. The discipline transfers; the sample size of one does not.
+A recurring theme in this work is the distance between what a system \emph{reports} and what \emph{happened}. A stalled body read in Telegraf needed to surface as a timeout (\#20262). A failed query in Wrangler needed to be reflected in the process exit status, because that is what a CI job reads (\#17102). Options accepted by an API needed to actually take effect (\#17101). In each case the value of the fix lies in making a signal trustworthy to the person or program downstream of it.
+
+The single-run diff is the same kind of problem one level up. Nothing in it is incorrectly implemented: the comparison faithfully reports that case 17 passed and then failed. What is wrong is the word \emph{regression} attached to that observation. In deterministic code a failing-then-passing test around a fix is usually persuasive with one execution on each side. The discipline transfers to LLM systems. The sample size of one does not.
 
 \section{Threats to validity}
-The experiments use a controlled Bernoulli responder, not a hosted LLM. This gives known ground truth and validates the decision rule and its implementation, but it does not estimate how many cases are flaky in any real dataset; measuring that across models is the obvious next study. Cases and runs are assumed independent, whereas provider-side effects can correlate failures. ``Broken'' is modeled as a drop to a 0.1 pass probability, and milder regressions will be harder to detect. Only one tool was examined, and I am its author.
+\paragraph{Construct.} The responder is a controlled Bernoulli process, not a hosted LLM. This is what makes ground truth known, but the study does not estimate what fraction of cases are flaky in real suites. Measuring that across models and tasks is the most valuable next step.
+\paragraph{Internal.} The end-to-end experiments validate the single-run rule as implemented. Majority and two-stage rules are evaluated analytically, with simulation-based unit tests; they are not yet implemented in Gauge.
+\paragraph{External.} Numerical results depend on the suite composition (50 cases, 10 flaky at $p=0.9$) and on $c=0.1$ as the definition of severely broken. Figures~\ref{fig:fa}, \ref{fig:severity} and \ref{fig:corr} vary some of these, not all. The correlation model covers one mechanism, run-level degradation; drift over time and judge-model noise are not modeled. Only one tool was examined, and I am its author.
 
 \section{Conclusion}
-A pass-to-fail diff is a good way to find cases worth reading and a poor way to decide that a release regressed. At realistic dataset sizes and modest flakiness it raises an alarm more often than not with no change at all. A small number of repeated runs changes that substantially.
+A pass-to-fail diff is a good generator of hypotheses and a poor decision rule. With modest flakiness it is wrong more often than right about an unchanged system, and the problem grows with the coverage teams are told to add. The remedy does not require heavy statistics or a large inference budget: treat each flip as a question, and spend a handful of fresh samples answering it.
 
 \section*{Data and code availability}
-Code, tests, seeds, raw results and the source of this paper are in the \texttt{paper/} directory of \url{https://github.com/samarthyadavv/gauge-ai}.
+Code, tests, seeds, raw results and the source of this paper are in the \texttt{paper/} directory of \url{https://github.com/samarthyadavv/gauge-ai}. One command regenerates every number and data figure.
 
 \section*{Disclosure}
-An AI assistant (Claude, Anthropic) was used to help implement the experiments and draft the manuscript. The author is responsible for the content.
+An AI assistant (Claude, Anthropic) was used to help implement the experiments, search the literature and draft the manuscript. The author is responsible for the content.
 
-\begin{thebibliography}{9}\small
-\bibitem{atil} B.~Atil et al. Non-Determinism of ``Deterministic'' LLM Settings. \emph{arXiv:2408.04667}, 2024 (v5, 2025).
-\bibitem{dietterich} T.~G.~Dietterich. Approximate statistical tests for comparing supervised classification learning algorithms. \emph{Neural Computation}, 10(7):1895--1923, 1998.
-\bibitem{dror} R.~Dror, G.~Baumer, S.~Shlomov, R.~Reichart. The hitchhiker's guide to testing statistical significance in natural language processing. In \emph{Proc. ACL}, pp.~1383--1392, 2018.
-\bibitem{mcnemar} Q.~McNemar. Note on the sampling error of the difference between correlated proportions or percentages. \emph{Psychometrika}, 12(2):153--157, 1947.
-\bibitem{miller} E.~Miller. Adding error bars to evals: A statistical approach to language model evaluations. \emph{arXiv:2411.00640}, 2024.
-\bibitem{checklist} M.~T.~Ribeiro, T.~Wu, C.~Guestrin, S.~Singh. Beyond accuracy: Behavioral testing of NLP models with CheckList. In \emph{Proc. ACL}, pp.~4902--4912, 2020.
+\begin{thebibliography}{99}\small
+\bibitem{atil} B.~Atil et al. Non-determinism of ``deterministic'' LLM settings. \emph{arXiv:2408.04667}, 2024.
+\bibitem{bh} Y.~Benjamini and Y.~Hochberg. Controlling the false discovery rate: a practical and powerful approach to multiple testing. \emph{J. R. Stat. Soc. B}, 57(1):289--300, 1995. \href{https://doi.org/10.1111/j.2517-6161.1995.tb02031.x}{doi}
+\bibitem{biderman} S.~Biderman et al. Lessons from the trenches on reproducible evaluation of language models. \emph{arXiv:2405.14782}, 2024.
+\bibitem{card} D.~Card, P.~Henderson, U.~Khandelwal, R.~Jia, K.~Mahowald, D.~Jurafsky. With little power comes great responsibility. In \emph{Proc. EMNLP}, 2020. \href{https://doi.org/10.18653/v1/2020.emnlp-main.745}{doi}
+\bibitem{chen} M.~Chen et al. Evaluating large language models trained on code. \emph{arXiv:2107.03374}, 2021.
+\bibitem{dietterich} T.~G.~Dietterich. Approximate statistical tests for comparing supervised classification learning algorithms. \emph{Neural Computation}, 10(7):1895--1923, 1998. \href{https://doi.org/10.1162/089976698300017197}{doi}
+\bibitem{dror} R.~Dror, G.~Baumer, S.~Shlomov, R.~Reichart. The hitchhiker's guide to testing statistical significance in natural language processing. In \emph{Proc. ACL}, pp.~1383--1392, 2018. \href{https://doi.org/10.18653/v1/P18-1128}{doi}
+\bibitem{kohavi} R.~Kohavi, R.~Longbotham, D.~Sommerfield, R.~M.~Henne. Controlled experiments on the web: survey and practical guide. \emph{Data Min. Knowl. Discov.}, 18:140--181, 2009. \href{https://doi.org/10.1007/s10618-008-0114-1}{doi}
+\bibitem{luo} Q.~Luo, F.~Hariri, L.~Eloussi, D.~Marinov. An empirical analysis of flaky tests. In \emph{Proc. FSE}, 2014. \href{https://doi.org/10.1145/2635868.2635920}{doi}
+\bibitem{madaan} L.~Madaan et al. Quantifying variance in evaluation benchmarks. \emph{arXiv:2406.10229}, 2024.
+\bibitem{mcnemar} Q.~McNemar. Note on the sampling error of the difference between correlated proportions or percentages. \emph{Psychometrika}, 12(2):153--157, 1947. \href{https://doi.org/10.1007/BF02295996}{doi}
+\bibitem{miller} E.~Miller. Adding error bars to evals: a statistical approach to language model evaluations. \emph{arXiv:2411.00640}, 2024.
+\bibitem{checklist} M.~T.~Ribeiro, T.~Wu, C.~Guestrin, S.~Singh. Beyond accuracy: behavioral testing of NLP models with CheckList. In \emph{Proc. ACL}, pp.~4902--4912, 2020. \href{https://doi.org/10.18653/v1/2020.acl-main.442}{doi}
+\bibitem{sclar} M.~Sclar, Y.~Choi, Y.~Tsvetkov, A.~Suhr. Quantifying language models' sensitivity to spurious features in prompt design. \emph{arXiv:2310.11324}, 2023.
+\bibitem{song} Y.~Song, G.~Wang, S.~Li, B.~Y.~Lin. The good, the bad, and the greedy: evaluation of LLMs should not ignore non-determinism. \emph{arXiv:2407.10457}, 2024.
+\bibitem{wald} A.~Wald. Sequential tests of statistical hypotheses. \emph{Ann. Math. Stat.}, 16(2):117--186, 1945. \href{https://doi.org/10.1214/aoms/1177731118}{doi}
+\bibitem{wilson} E.~B.~Wilson. Probable inference, the law of succession, and statistical inference. \emph{J. Am. Stat. Assoc.}, 22(158):209--212, 1927. \href{https://doi.org/10.1080/01621459.1927.10502953}{doi}
+\bibitem{yao} S.~Yao, N.~Shinn, P.~Razavi, K.~Narasimhan. $\tau$-bench: a benchmark for tool-agent-user interaction in real-world domains. \emph{arXiv:2406.12045}, 2024.
 \end{thebibliography}
 \end{document}
