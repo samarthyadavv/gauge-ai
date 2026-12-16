@@ -224,7 +224,7 @@ Two-stage confirmation with $k=5$ reduces false alarms by a factor of about 80 r
 \item \textbf{Calibrate with an A/A run.} Before trusting a suite, compare the unchanged system with itself. It is the cheapest available measurement of how much a red result is worth.
 \item \textbf{Separate ``flipped'' from ``regressed''.} They are different claims and should be different states in the data model and the UI.
 \item \textbf{Confirm on fresh samples, per case.} Rerun only what flipped, and do not reuse the samples that triggered the rerun.
-\item \textbf{Keep infrastructure errors out of the regression count.} In the studied version of Gauge, a case whose provider call raises is stored with \texttt{passed = false}, so a timeout in the candidate run is counted by \texttt{/api/compare} exactly like a wrong answer (verified by injecting a \texttt{TimeoutError} into a one-case suite: the run completes and the comparison reports one regression). An error is missing data and deserves its own state.
+\item \textbf{Keep infrastructure errors out of the regression count.} In the studied version of Gauge, a case whose provider call raises is stored with \texttt{passed = false}, so a timeout in the candidate run is counted by \texttt{/api/compare} exactly like a wrong answer (verified by injecting a \texttt{TimeoutError} into a one-case suite: the run completes and the comparison reports one regression). An error is missing data and deserves its own state; a fix is proposed in \href{https://github.com/samarthyadavv/gauge-ai/pull/3}{pull request \#3}.
 \item \textbf{Match the statistic to the claim.} Use a paired test for ``the model got worse'', case-level confirmation for ``this prompt broke'', and pass-rate estimation for ``this prompt got less reliable''.
 \end{enumerate}
 
@@ -271,7 +271,7 @@ The single-run diff is the same kind of problem one level up. Nothing in it is i
 A pass-to-fail diff is a good generator of hypotheses and a poor decision rule. With modest flakiness it is wrong more often than right about an unchanged system, and the problem grows with the coverage teams are told to add. The remedy does not require heavy statistics or a large inference budget: treat each flip as a question, and spend a handful of fresh samples answering it.
 
 \section*{Data and code availability}
-Code, tests, seeds, raw results and the source of this paper are in the \texttt{paper/} directory of \url{https://github.com/samarthyadavv/gauge-ai}. One command regenerates every number and data figure.
+Code, tests, seeds, raw results and the source of this paper are available at \url{https://github.com/samarthyadavv/gauge-ai/tree/paper/false-regression-alarms/paper}. One command regenerates every number and data figure.
 
 \section*{Disclosure}
 An AI assistant (Claude, Anthropic) was used to help implement the experiments, search the literature and draft the manuscript. The author is responsible for the content.
